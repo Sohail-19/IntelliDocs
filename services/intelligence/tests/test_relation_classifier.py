@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -12,7 +13,7 @@ from app.relations.candidates import ChunkPair
 from app.relations.classifier import ClassificationError, RelationClassifier
 from intellidocs_intelligence.cache import DiskCache
 from intellidocs_intelligence.llm import FakeProvider
-from intellidocs_intelligence.models import Chunk, OrgConfig
+from intellidocs_intelligence.models import Chunk, OrgConfig, ParsedDocument
 
 REPLACEMENT = "This directive supersedes Order 12 in its entirety."
 OLD_ORDER = "The contractor must send a paper copy within ten days."
@@ -70,6 +71,28 @@ def response(candidate: ChunkPair, kind: str = "supersedes", scope: str = "whole
         "source_quote": candidate.source_chunk.text,
         "target_quote": candidate.target_chunk.text,
     }
+
+
+def test_named_reference_includes_target_identity_but_quotes_only_passage(org: OrgConfig) -> None:
+    candidate = pair("This directive supersedes ledger.docx in full.")
+    draft = {**response(candidate), "target_quote": "ledger.docx"}
+    provider = FakeProvider("test", draft)
+    provider.generate = Mock(wraps=provider.generate)
+    old = ParsedDocument(
+        id="old-doc",
+        filename="ledger.docx",
+        mime_type="application/pdf",
+        source_uri="private",
+        doc_date=date(2025, 6, 1),
+        status="ready",
+        pages=[],
+    )
+    result = RelationClassifier(provider, org).classify(candidate, documents={old.id: old})
+    prompt = provider.generate.call_args.args[0]
+    passage = json.loads(prompt.split("\nPAIR_JSON\n", 1)[1])["OLD"]
+    assert passage["filename"] == old.filename and passage["doc_date"] == "2025-06-01"
+    assert "source_uri" not in passage and passage["text"] == OLD_ORDER
+    assert result and result.needs_review and not result.target_citations
 
 
 def test_explicit_supersession_has_two_citations_and_full_evidence_score(org: OrgConfig) -> None:

@@ -82,8 +82,12 @@ class _ValidatedProvider(LLMProvider):
         raise AssertionError("Relation retry loop exited unexpectedly")
 
 
-def _passage(chunk: Chunk) -> dict[str, object]:
+def _passage(chunk: Chunk, documents: Mapping[str, ParsedDocument] | None) -> dict[str, object]:
+    document = documents.get(chunk.doc_id) if documents is not None else None
+    doc_date = _document_date(chunk, documents)
     return {
+        "filename": document.filename if document else None,
+        "doc_date": doc_date.isoformat() if doc_date else None,
         "text": chunk.text,
         "clause_number": chunk.clause_number,
         "heading_path": chunk.heading_path,
@@ -154,12 +158,15 @@ class RelationClassifier:
             key.casefold(): value.cues for key, value in org.obligation_detection.items()
         }
 
-    def _draft(self, source: Chunk, target: Chunk) -> RelationDraft:
+    def _draft(
+        self, source: Chunk, target: Chunk, documents: Mapping[str, ParsedDocument] | None
+    ) -> RelationDraft:
         schema = RelationDraft.model_json_schema()
         prompt = Template((PROMPTS / "classify.txt").read_text(encoding="utf-8")).substitute(
             schema_json=json.dumps(schema),
             pair_json=json.dumps(
-                {"NEW": _passage(source), "OLD": _passage(target)}, ensure_ascii=False
+                {"NEW": _passage(source, documents), "OLD": _passage(target, documents)},
+                ensure_ascii=False,
             ),
         )
         try:
@@ -173,7 +180,7 @@ class RelationClassifier:
         source, target = pair.source_chunk, pair.target_chunk
         if source.doc_id == target.doc_id or source.org_id != target.org_id:
             raise ValueError("Relation pairs require distinct documents in the same organization")
-        draft = self._draft(source, target)
+        draft = self._draft(source, target, documents)
         kind, scope = draft.relation_type, draft.scope
         if kind is None or scope is None:
             return None

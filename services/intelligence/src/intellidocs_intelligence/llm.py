@@ -6,9 +6,10 @@ import json
 import os
 from abc import ABC, abstractmethod
 from typing import Any
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from .runtime import Runtime, actor_id, llm_quota, require_llm
+from .runtime import Runtime, actor_id, llm_quota, log_event, require_llm
 
 
 class LLMProvider(ABC):
@@ -46,14 +47,43 @@ class GeminiProvider(LLMProvider):
         self.api_key = api_key
 
     def generate(self, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
-        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
+        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"responseMimeType": "application/json", "responseSchema": schema},
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "responseJsonSchema": schema,
+            },
         }
-        response = _post_json(endpoint, payload, {})
-        text = response["candidates"][0]["content"]["parts"][0]["text"]
-        return _as_object(text)
+        try:
+            response = _post_json(endpoint, payload, {"x-goog-api-key": self.api_key})
+        except HTTPError as error:
+            error.close()
+            log_event("llm_request_failed", provider=self.provider_id, http_status=error.code)
+            raise OSError(f"Provider returned HTTP {error.code}") from None
+        except (TimeoutError, URLError) as error:
+            cause = error.reason if isinstance(error, URLError) else error
+            reason = "timeout" if isinstance(cause, TimeoutError) else "connection_error"
+            log_event("llm_request_failed", provider=self.provider_id, reason=reason)
+            raise OSError(f"Provider request failed ({reason})") from None
+
+        candidates = response.get("candidates") or []
+        candidate = candidates[0] if candidates else {}
+        finish = candidate.get("finishReason")
+        if finish != "STOP":
+            # Never log the provider's error text, generated text or thought summaries.
+            reason = finish if finish in ("MAX_TOKENS", "SAFETY", "RECITATION") else "incomplete"
+            log_event("llm_request_failed", provider=self.provider_id, reason=reason)
+            raise OSError(f"Provider did not complete generation ({reason})")
+        parts = candidate.get("content", {}).get("parts", [])
+        text = "".join(
+            part["text"] for part in parts if not part.get("thought") and "text" in part
+        )
+        try:
+            return _as_object(text)
+        except ValueError:
+            log_event("llm_request_failed", provider=self.provider_id, reason="invalid_json")
+            raise ValueError("Provider generated invalid JSON content") from None
 
 
 class OpenAICompatibleProvider(LLMProvider):

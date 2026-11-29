@@ -1,5 +1,6 @@
 """Deployment settings and durable, atomic demo admission controls."""
 
+import json
 import os
 import re
 import sqlite3
@@ -13,6 +14,15 @@ from pathlib import Path
 
 actor_id: ContextVar[str | None] = ContextVar("actor_id", default=None)
 request_id: ContextVar[str | None] = ContextVar("request_id", default=None)
+
+
+def log_event(event: str, **fields: object) -> None:
+    print(
+        json.dumps(
+            {"service": "intelligence", "event": event, "request_id": request_id.get(), **fields}
+        ),
+        flush=True,
+    )
 
 
 def flag(env: Mapping[str, str], key: str, default: bool) -> bool:
