@@ -17,16 +17,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .runtime import Runtime, actor_id, cache_directory, llm_quota, request_id
-
-
-def log_event(event: str, **fields: object) -> None:
-    print(
-        json.dumps(
-            {"service": "intelligence", "event": event, "request_id": request_id.get(), **fields}
-        ),
-        flush=True,
-    )
+from .runtime import Runtime, actor_id, cache_directory, llm_quota, log_event, request_id
 
 
 class SafeFormatter(logging.Formatter):
